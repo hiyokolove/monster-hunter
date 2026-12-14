@@ -1,0 +1,384 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <title>3D MINI MONSTER HUNTER - VER 2.0</title>
+  <style>
+    body { margin: 0; overflow: hidden; background: #111; font-family: sans-serif; user-select: none; }
+    canvas { display: block; }
+    #ui {
+      position: absolute; top: 20px; left: 20px; color: #fff;
+      text-shadow: 1px 1px 3px #000; pointer-events: none;
+    }
+    .bar-wrap { width: 220px; height: 14px; background: rgba(0,0,0,0.6); border: 1px solid #8c734b; margin: 4px 0 10px; }
+    #hp-bar { width: 100%; height: 100%; background: #4caf50; }
+    #st-bar { width: 100%; height: 100%; background: #ff9800; }
+    #monster-ui {
+      position: absolute; top: 20px; right: 20px; text-align: right; color: #fff;
+      text-shadow: 1px 1px 3px #000; pointer-events: none;
+    }
+    #m-hp-bar { width: 100%; height: 100%; background: #e53935; }
+    #controls {
+      position: absolute; bottom: 15px; left: 20px; color: #ddd; font-size: 13px;
+      background: rgba(0,0,0,0.6); padding: 8px 12px; border-radius: 4px; pointer-events: none;
+    }
+    #msg {
+      position: absolute; top: 40%; width: 100%; text-align: center;
+      font-size: 48px; font-weight: bold; color: #ffd54f; text-shadow: 2px 2px 8px #000;
+      display: none; pointer-events: none;
+    }
+  </style>
+</head>
+<body>
+
+<div id="ui">
+  <div>ハンター体力</div>
+  <div class="bar-wrap"><div id="hp-bar"></div></div>
+  <div>スタミナ</div>
+  <div class="bar-wrap"><div id="st-bar"></div></div>
+  <div>回復薬グレート [Hキー]: <span id="potions">3</span>個</div>
+</div>
+
+<div id="monster-ui">
+  <div>火竜 リオレウス風</div>
+  <div class="bar-wrap"><div id="m-hp-bar"></div></div>
+  <div id="m-status" style="color:#ffab40; font-size:13px;">警戒中</div>
+</div>
+
+<div id="controls">
+  [WASD / 矢印] 移動 ｜ [Space] 緊急回避 ｜ [左クリック / J] 大剣攻撃 ｜ [H] 回復
+</div>
+<div id="msg"></div>
+<canvas id="gameCanvas"></canvas>
+
+<script>
+  const canvas = document.getElementById('gameCanvas');
+  const ctx = canvas.getContext('2d');
+  let W, H;
+  function resize() { W = canvas.width = window.innerWidth; H = canvas.height = window.innerHeight; }
+  window.addEventListener('resize', resize);
+  resize();
+
+  const cam = { x: 0, y: 15, z: 24 };
+  function project(x, y, z) {
+    const dx = x - cam.x, dy = y - cam.y, dz = z - cam.z;
+    const angle = 0.45;
+    const ry = dy * Math.cos(angle) - dz * Math.sin(angle);
+    const rz = dy * Math.sin(angle) + dz * Math.cos(angle);
+    if (rz >= -0.5) return null;
+    const scale = 560 / -rz;
+    return { x: W / 2 + dx * scale, y: H / 2 - ry * scale, scale: scale, z: rz };
+  }
+
+  // ローカル座標変換付き3Dボックス描画
+  function drawPart(px, py, pz, rotY, ox, oy, oz, w, h, d, color, flash) {
+    const cos = Math.cos(rotY), sin = Math.sin(rotY);
+    const cx = px + (ox * cos + oz * sin);
+    const cz = pz + (-ox * sin + oz * cos);
+    const cy = py + oy;
+
+    const hw = w / 2, hh = h / 2, hd = d / 2;
+    const corners = [
+      [-hw,-hh,-hd],[hw,-hh,-hd],[hw,hh,-hd],[-hw,hh,-hd],
+      [-hw,-hh,hd], [hw,-hh,hd], [hw,hh,hd], [-hw,hh,hd]
+    ];
+    const pts = corners.map(c => {
+      const rx = c[0] * cos + c[2] * sin + cx;
+      const rz = -c[0] * sin + c[2] * cos + cz;
+      return project(rx, c[1] + cy, rz);
+    });
+    if (pts.some(p => !p)) return;
+
+    const faces = [[0,1,2,3],[4,5,6,7],[0,1,5,4],[2,3,7,6],[0,3,7,4],[1,2,6,5]];
+    ctx.fillStyle = flash ? '#ffffff' : color;
+    ctx.strokeStyle = 'rgba(0,0,0,0.6)';
+    ctx.lineWidth = 1;
+    faces.forEach(f => {
+      ctx.beginPath();
+      ctx.moveTo(pts[f[0]].x, pts[f[0]].y);
+      for (let i = 1; i < 4; i++) ctx.lineTo(pts[f[i]].x, pts[f[i]].y);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    });
+  }
+
+  // 高精細ハンター描画
+  function drawHunter(p, state, time) {
+    const f = p.flash > 0;
+    const walk = p.isMoving ? Math.sin(time * 14) * 0.35 : 0;
+    const crouch = state.isDodging ? -0.6 : 0;
+    const y = p.y + crouch;
+
+    // 影
+    const sh = project(p.x, 0.05, p.z);
+    if (sh) {
+      ctx.fillStyle = 'rgba(0,0,0,0.35)';
+      ctx.beginPath(); ctx.ellipse(sh.x, sh.y, 18, 9, 0, 0, Math.PI*2); ctx.fill();
+    }
+    // 脚
+    drawPart(p.x, y, p.z, p.rotY, -0.25, 0.45, walk, 0.35, 0.9, 0.4, '#3e2723', f);
+    drawPart(p.x, y, p.z, p.rotY,  0.25, 0.45, -walk, 0.35, 0.9, 0.4, '#3e2723', f);
+    // 胴体・防具（レウス装備風の赤鎧）
+    drawPart(p.x, y, p.z, p.rotY, 0, 1.3, 0, 0.9, 0.95, 0.55, '#b71c1c', f);
+    // マント
+    drawPart(p.x, y, p.z, p.rotY, 0, 1.25, -0.35, 0.85, 1.0, 0.1, '#4e342e', f);
+    // 頭（兜＋バイザー）
+    drawPart(p.x, y, p.z, p.rotY, 0, 2.05, 0, 0.65, 0.65, 0.65, '#d32f2f', f);
+    drawPart(p.x, y, p.z, p.rotY, 0, 2.05, 0.34, 0.5, 0.25, 0.1, '#ffd54f', f);
+    // 腕
+    drawPart(p.x, y, p.z, p.rotY, -0.6, 1.35, -walk, 0.3, 0.8, 0.3, '#8d6e63', f);
+    drawPart(p.x, y, p.z, p.rotY,  0.6, 1.35, walk, 0.3, 0.8, 0.3, '#8d6e63', f);
+    // 大剣（攻撃時スイング）
+    const swRot = p.rotY + (state.isAttacking ? Math.sin((0.3 - state.attackTimer) * 10) * 1.8 : -0.4);
+    drawPart(p.x, y, p.z, swRot, 0.6, 1.4, 0.8, 0.15, 0.15, 1.0, '#5d4037', false); // 柄
+    drawPart(p.x, y, p.z, swRot, 0.6, 1.4, 2.3, 0.45, 0.12, 2.4, '#cfd8dc', false); // 刀身
+    drawPart(p.x, y, p.z, swRot, 0.6, 1.4, 2.3, 0.2, 0.16, 2.2, '#b71c1c', false);  // 装飾
+  }
+
+  // 高精細ドラゴン描画
+  function drawDragon(m, state, time) {
+    const f = m.flash > 0;
+    const flap = Math.sin(time * (state.mState === 'breath_charge' ? 16 : 6)) * 0.7;
+
+    // 影
+    const sh = project(m.x, 0.05, m.z);
+    if (sh) {
+      ctx.fillStyle = 'rgba(0,0,0,0.4)';
+      ctx.beginPath(); ctx.ellipse(sh.x, sh.y, 55, 28, 0, 0, Math.PI*2); ctx.fill();
+    }
+    // 4本の脚
+    drawPart(m.x, m.y, m.z, m.rotY, -1.5, 0.9,  1.4, 0.8, 1.8, 0.9, '#8e0000', f);
+    drawPart(m.x, m.y, m.z, m.rotY,  1.5, 0.9,  1.4, 0.8, 1.8, 0.9, '#8e0000', f);
+    drawPart(m.x, m.y, m.z, m.rotY, -1.5, 0.9, -1.6, 0.9, 1.8, 1.0, '#8e0000', f);
+    drawPart(m.x, m.y, m.z, m.rotY,  1.5, 0.9, -1.6, 0.9, 1.8, 1.0, '#8e0000', f);
+    // 胴体＋背中のトゲ
+    drawPart(m.x, m.y, m.z, m.rotY, 0, 2.1, 0, 2.8, 2.2, 4.6, '#c62828', f);
+    drawPart(m.x, m.y, m.z, m.rotY, 0, 3.3, -0.5, 0.5, 0.7, 3.0, '#ff8f00', f);
+    // 首・頭・角・口元の炎エフェクト
+    drawPart(m.x, m.y, m.z, m.rotY, 0, 2.8, 2.6, 1.4, 1.4, 1.6, '#b71c1c', f);
+    drawPart(m.x, m.y, m.z, m.rotY, 0, 3.2, 3.8, 1.6, 1.3, 2.0, '#8e0000', f);
+    drawPart(m.x, m.y, m.z, m.rotY, -0.6, 4.0, 3.3, 0.25, 0.9, 0.3, '#ffe082', f); // 左角
+    drawPart(m.x, m.y, m.z, m.rotY,  0.6, 4.0, 3.3, 0.25, 0.9, 0.3, '#ffe082', f); // 右角
+    if (state.mState === 'breath_charge') {
+      drawPart(m.x, m.y, m.z, m.rotY, 0, 3.0, 5.0, 1.1, 1.1, 1.1, '#ff6d00', false); // 溜め炎
+    }
+    // 尻尾（2段階）
+    const tailWag = Math.sin(time * 5) * 0.4;
+    drawPart(m.x, m.y, m.z, m.rotY, tailWag, 1.8, -3.5, 1.1, 1.0, 2.8, '#9a0007', f);
+    drawPart(m.x, m.y, m.z, m.rotY, tailWag * 2.2, 1.5, -6.0, 0.7, 0.7, 2.6, '#5d0000', f);
+    // 翼（左右・羽ばたき）
+    drawPart(m.x, m.y, m.z, m.rotY, -3.2, 2.8 + flap, 0.2, 4.2, 0.2, 2.6, '#d32f2f', f);
+    drawPart(m.x, m.y, m.z, m.rotY, -5.8, 2.6 + flap * 1.8, -0.2, 2.5, 0.15, 2.0, '#ff8f00', f);
+    drawPart(m.x, m.y, m.z, m.rotY,  3.2, 2.8 + flap, 0.2, 4.2, 0.2, 2.6, '#d32f2f', f);
+    drawPart(m.x, m.y, m.z, m.rotY,  5.8, 2.6 + flap * 1.8, -0.2, 2.5, 0.15, 2.0, '#ff8f00', f);
+  }
+  const player = { x: 0, y: 0, z: 12, rotY: Math.PI, flash: 0, isMoving: false };
+  const monster = { x: 0, y: 0, z: -12, rotY: 0, flash: 0 };
+  const fireballs = []; // 火球ブレス配列
+
+  const state = {
+    hp: 100, maxHp: 100, st: 100, maxSt: 100, potions: 3,
+    mHp: 900, maxMHp: 900,
+    isAttacking: false, attackTimer: 0,
+    isDodging: false, dodgeTimer: 0, invincible: 0,
+    mState: 'chase', mTimer: 0, over: false
+  };
+
+  const keys = {};
+  window.addEventListener('keydown', e => {
+    keys[e.code] = true;
+    if (e.code === 'Space') dodge();
+    if (e.code === 'KeyJ') attack();
+    if (e.code === 'KeyH') heal();
+  });
+  window.addEventListener('keyup', e => keys[e.code] = false);
+  window.addEventListener('mousedown', e => { if (e.button === 0) attack(); });
+
+  function attack() {
+    if (state.over || state.isAttacking || state.isDodging) return;
+    state.isAttacking = true;
+    state.attackTimer = 0.3;
+    if (Math.hypot(player.x - monster.x, player.z - monster.z) < 6.5) {
+      state.mHp = Math.max(0, state.mHp - 70);
+      monster.flash = 0.12;
+      if (state.mHp <= 0) endGame('QUEST CLEAR!');
+    }
+  }
+
+  function dodge() {
+    if (state.over || state.isDodging || state.isAttacking || state.st < 25) return;
+    state.st -= 25;
+    state.isDodging = true;
+    state.dodgeTimer = 0.35;
+    state.invincible = 0.45;
+  }
+
+  function heal() {
+    if (state.over || state.potions <= 0 || state.hp >= state.maxHp) return;
+    state.potions--;
+    state.hp = Math.min(state.maxHp, state.hp + 50);
+    document.getElementById('potions').textContent = state.potions;
+  }
+
+  function damagePlayer(dmg) {
+    if (state.invincible > 0 || state.over) return;
+    state.hp = Math.max(0, state.hp - dmg);
+    state.invincible = 1.0;
+    player.flash = 0.2;
+    if (state.hp <= 0) endGame('QUEST FAILED...');
+  }
+
+  function endGame(text) {
+    state.over = true;
+    const msg = document.getElementById('msg');
+    msg.textContent = text;
+    msg.style.display = 'block';
+  }
+
+  let lastTime = performance.now();
+  function loop(now) {
+    requestAnimationFrame(loop);
+    const dt = Math.min(0.05, (now - lastTime) / 1000);
+    lastTime = now;
+    const time = now / 1000;
+
+    if (!state.over) {
+      if (state.invincible > 0) state.invincible -= dt;
+      if (player.flash > 0) player.flash -= dt;
+      if (monster.flash > 0) monster.flash -= dt;
+      if (!state.isDodging) state.st = Math.min(state.maxSt, state.st + 18 * dt);
+
+      let mx = 0, mz = 0;
+      if (keys['KeyW'] || keys['ArrowUp']) mz -= 1;
+      if (keys['KeyS'] || keys['ArrowDown']) mz += 1;
+      if (keys['KeyA'] || keys['ArrowLeft']) mx -= 1;
+      if (keys['KeyD'] || keys['ArrowRight']) mx += 1;
+
+      const len = Math.hypot(mx, mz);
+      player.isMoving = len > 0;
+      if (len > 0) {
+        mx /= len; mz /= len;
+        const spd = state.isDodging ? 21 : 9.5;
+        player.x += mx * spd * dt;
+        player.z += mz * spd * dt;
+        player.rotY = Math.atan2(mx, mz);
+      } else if (state.isDodging) {
+        player.x += Math.sin(player.rotY) * 21 * dt;
+        player.z += Math.cos(player.rotY) * 21 * dt;
+      }
+
+      if (state.isDodging && (state.dodgeTimer -= dt) <= 0) state.isDodging = false;
+      if (state.isAttacking && (state.attackTimer -= dt) <= 0) state.isAttacking = false;
+
+      // モンスターAI（突進 ＋ ブレス攻撃）
+      const dx = player.x - monster.x;
+      const dz = player.z - monster.z;
+      const dist = Math.hypot(dx, dz);
+      const mStatus = document.getElementById('m-status');
+
+      if (state.mState === 'chase') {
+        mStatus.textContent = '追跡中';
+        mStatus.style.color = '#ffab40';
+        monster.rotY = Math.atan2(dx, dz);
+        monster.x += (dx / dist) * 5.2 * dt;
+        monster.z += (dz / dist) * 5.2 * dt;
+
+        // 距離に応じて突進かブレスを選択
+        if (dist < 7.0) {
+          state.mState = 'windup';
+          state.mTimer = 0.85;
+        } else if (dist > 14.0 && Math.random() < 0.025) {
+          state.mState = 'breath_charge';
+          state.mTimer = 0.9;
+        }
+      } else if (state.mState === 'windup') {
+        mStatus.textContent = '⚠️ 突進の構え！（回避せよ）';
+        mStatus.style.color = '#ff5252';
+        monster.y = Math.abs(Math.sin(state.mTimer * 25)) * 0.6;
+        if ((state.mTimer -= dt) <= 0) {
+          monster.y = 0; state.mState = 'rush'; state.mTimer = 0.45;
+        }
+      } else if (state.mState === 'rush') {
+        monster.x += Math.sin(monster.rotY) * 25 * dt;
+        monster.z += Math.cos(monster.rotY) * 25 * dt;
+        if (dist < 4.5) damagePlayer(30);
+        if ((state.mTimer -= dt) <= 0) state.mState = 'chase';
+      } else if (state.mState === 'breath_charge') {
+        mStatus.textContent = '🔥 火炎ブレス予兆！（横へ回避）';
+        mStatus.style.color = '#ff6d00';
+        monster.rotY = Math.atan2(dx, dz);
+        if ((state.mTimer -= dt) <= 0) {
+          // 口元から火球を発射
+          fireballs.push({
+            x: monster.x + Math.sin(monster.rotY) * 4.5,
+            y: 2.5,
+            z: monster.z + Math.cos(monster.rotY) * 4.5,
+            vx: Math.sin(monster.rotY) * 26,
+            vz: Math.cos(monster.rotY) * 26,
+            life: 2.5
+          });
+          state.mState = 'chase';
+        }
+      }
+
+      // 火球ブレスの移動・当たり判定
+      for (let i = fireballs.length - 1; i >= 0; i--) {
+        const fb = fireballs[i];
+        fb.x += fb.vx * dt;
+        fb.z += fb.vz * dt;
+        fb.life -= dt;
+        if (Math.hypot(fb.x - player.x, fb.z - player.z) < 2.2) {
+          damagePlayer(35);
+          fireballs.splice(i, 1);
+          continue;
+        }
+        if (fb.life <= 0) fireballs.splice(i, 1);
+      }
+
+      document.getElementById('hp-bar').style.width = `${(state.hp / state.maxHp) * 100}%`;
+      document.getElementById('st-bar').style.width = `${(state.st / state.maxSt) * 100}%`;
+      document.getElementById('m-hp-bar').style.width = `${(state.mHp / state.maxMHp) * 100}%`;
+    }
+
+    cam.x += (player.x - cam.x) * 0.1;
+    cam.z += (player.z + 20 - cam.z) * 0.1;
+
+    // 背景と地面
+    ctx.fillStyle = '#5c94bd'; ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = '#3b5e2b'; ctx.fillRect(0, H * 0.35, W, H * 0.65);
+
+    ctx.strokeStyle = 'rgba(255,255,255,0.15)';
+    ctx.lineWidth = 1;
+    for (let gx = -60; gx <= 60; gx += 6) {
+      const p1 = project(gx, 0, -60), p2 = project(gx, 0, 60);
+      if (p1 && p2) { ctx.beginPath(); ctx.moveTo(p1.x, p1.y); ctx.lineTo(p2.x, p2.y); ctx.stroke(); }
+    }
+    for (let gz = -60; gz <= 60; gz += 6) {
+      const p1 = project(-60, 0, gz), p2 = project(60, 0, gz);
+      if (p1 && p2) { ctx.beginPath(); ctx.moveTo(p1.x, p1.y); ctx.lineTo(p2.x, p2.y); ctx.stroke(); }
+    }
+
+    // 奥から手前へソート描画
+    const renderList = [
+      { z: monster.z, draw: () => drawDragon(monster, state, time) },
+      { z: player.z, draw: () => drawHunter(player, state, time) }
+    ];
+    fireballs.forEach(fb => {
+      renderList.push({
+        z: fb.z,
+        draw: () => {
+          drawPart(fb.x, fb.y, fb.z, time * 8, 0, 0, 0, 1.6, 1.6, 1.6, '#ff3d00', false);
+          drawPart(fb.x, fb.y, fb.z, -time * 8, 0, 0, 0, 1.1, 1.1, 1.1, '#ffea00', false);
+        }
+      });
+    });
+
+    renderList.sort((a, b) => a.z - b.z);
+    renderList.forEach(obj => obj.draw());
+  }
+  requestAnimationFrame(loop);
+</script>
+</body>
+</html>
+
